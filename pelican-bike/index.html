@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>pelican-bike · 模型實測對照</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --card: rgba(20, 28, 48, 0.78);
+    --border: rgba(255, 214, 153, 0.22);
+    --text: #eef3ff;
+    --muted: #9eb0cf;
+    --accent: #ffb86c;
+    --accent2: #63d2ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif;
+    color: var(--text);
+    background: radial-gradient(circle at 20% 0%, #24193a 0%, #0b1020 55%, #070b14 100%);
+    padding: 36px 20px 64px;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  .back { display: inline-block; margin-bottom: 18px; color: var(--accent2); text-decoration: none; font-size: 14px; }
+  h1 { margin: 0 0 8px; font-size: 26px; }
+  .sub { margin: 0 0 28px; color: var(--muted); font-size: 14px; line-height: 1.65; }
+  .list { display: grid; gap: 16px; }
+  .item {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+  }
+  .meta h2 { margin: 0 0 6px; font-size: 18px; color: #fff; }
+  .meta p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    margin-bottom: 8px;
+    background: rgba(255, 184, 108, 0.14);
+    border: 1px solid rgba(255, 184, 108, 0.35);
+    color: var(--accent);
+  }
+  a.btn {
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #ff9f43, #ff6b6b);
+    color: #111;
+    white-space: nowrap;
+  }
+  .controls {
+    margin-top: 28px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    padding: 16px 20px;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.8;
+  }
+  kbd {
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 5px;
+    padding: 1px 6px;
+    color: #fff;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="../">← 返回所有案例</a>
+  <h1>案例：鵜鶘騎士 · 海岸懸崖公路（pelican-bike）</h1>
+  <p class="sub">測試主題：「一隻擬真鵜鶘騎著未來感自行車，穿越海邊懸崖公路」，單檔 Three.js 零外部模型與貼圖。</p>
+
+  <section class="list">
+    <div class="item">
+      <div class="meta">
+        <span class="badge">Local Inference · Strata</span>
+        <h2>Strata / Qwen4-35B-A3B</h2>
+        <p>完整程序化鵜鶘與自行車建模、雙腿踏板 IK、海面波浪與天空漸層著色器、晝夜路燈與海鷗避讓。</p>
+      </div>
+      <a class="btn" href="./strata-qwen4-35b-a3b/">啟動 3D 展示 →</a>
+    </div>
+  </section>
+
+  <div class="controls">
+    <strong>互動鍵盤操作：</strong>
+    <kbd>W</kbd>/<kbd>↑</kbd> 加速 ·
+    <kbd>S</kbd>/<kbd>↓</kbd> 減速 ·
+    <kbd>A</kbd>/<kbd>←</kbd> 左轉 ·
+    <kbd>D</kbd>/<kbd>→</kbd> 右轉 ·
+    <kbd>Space</kbd> 張開翅膀 ·
+    <kbd>C</kbd> 切換鏡頭（後方／側面）
+  </div>
+</div>
+</body>
+</html>

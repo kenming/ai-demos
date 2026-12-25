@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>鵜鵠騎士 · 海岸懸崖公路</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#0a0e1a;width:100%;height:100%;}
+  canvas{display:block;}
+  #hud{
+    position:fixed;top:14px;left:14px;z-index:10;
+    font:12px/1.7 "Microsoft JhengHei","PingFang TC",sans-serif;
+    color:#ffe9c9;background:rgba(8,10,20,.42);
+    border:1px solid rgba(255,220,160,.25);border-radius:10px;
+    padding:10px 16px;backdrop-filter:blur(6px);min-width:190px;
+    text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none;
+  }
+  #hud b{color:#ffc978;font-weight:600;display:inline-block;min-width:52px;}
+  #hud .big{font-size:15px;}
+  #hint{
+    position:fixed;left:14px;bottom:14px;z-index:10;
+    font:11px/1.7 "Microsoft JhengHei",sans-serif;color:rgba(255,235,205,.75);
+    background:rgba(8,10,20,.35);border-radius:8px;padding:7px 13px;
+    backdrop-filter:blur(5px);pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.6);
+  }
+  #title{
+    position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:10;
+    font:600 15px "Microsoft JhengHei",sans-serif;letter-spacing:6px;
+    color:rgba(255,232,196,.85);text-shadow:0 1px 8px rgba(0,0,0,.7);
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="big"><b>速度</b><span id="hSpeed">0.0</span> km/h</div>
+  <div><b>里程</b><span id="hDist">0.00</span> km</div>
+  <div><b>FPS</b><span id="hFps">--</span></div>
+  <div><b>鏡頭</b><span id="hCam">後方跟拍</span></div>
+</div>
+<div id="hint">W / ↑ 加速 &nbsp;·&nbsp; S / ↓ 減速 &nbsp;·&nbsp; A / ← 左轉 &nbsp;·&nbsp; D / → 右轉 &nbsp;·&nbsp; Space 張開翅膀 &nbsp;·&nbsp; C 切換鏡頭</div>
+<div id="title">鵜鵠騎士 · 海岸懸崖公路</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ================= 基本工具 ================= */
+const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const UP=V3(0,1,0);
+
+/* ================= 渲染器 / 場景 ================= */
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.08;
+document.body.appendChild(renderer.domElement);
+
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xff9a55,50,680);
+const camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.1,3200);
+camera.position.set(0,6,-12);
+
+/* ================= 道路曲線（閉合懸崖公路） ================= */
+const CTRL=18, roadPts=[];
+for(let i=0;i<CTRL;i++){
+  const a=i/CTRL*Math.PI*2;
+  const r=140+Math.sin(a*3+1.7)*26+Math.sin(a*5+0.4)*14;
+  roadPts.push(V3(Math.cos(a)*r,0,Math.sin(a)*r));
+}
+const curve=new THREE.CatmullRomCurve3(roadPts,true,'catmullrom',0.6);
+const roadLen=curve.getLength();
+
+const NS=700;                       // 取樣數
+const P=[],S=[],T=[];               // 位置 / 內側(海)方向 / 切線
+for(let j=0;j<=NS;j++){
+  const tt=(j%NS)/NS;
+  const p=curve.getPointAt(tt);
+  const tg=curve.getTangentAt(tt).normalize();
+  let s=V3().crossVectors(UP,tg).normalize();
+  if(s.dot(V3(-p.x,0,-p.z))<0) s.multiplyScalar(-1);   // s 指向環心(海洋)
+  P.push(p);T.push(tg);S.push(s);
+}
+
+/* ================= 帶狀地形產生器 ================= */
+function ribbon(rows,mat){
+  const R=rows.length, cols=NS+1;
+  const pos=new Float32Array(R*cols*3), idx=[];
+  for(let j=0;j<cols;j++){
+    const jj=j%NS;
+    for(let k=0;k<R;k++){
+      const v=P[jj].clone().addScaledVector(S[jj],rows[k].o);
+      v.y=rows[k].y;
+      const n=(k*cols+j)*3;
+      pos[n]=v.x;pos[n+1]=v.y;pos[n+2]=v.z;
+    }
+  }
+  for(let j=0;j<NS;j++)for(let k=0;k<R-1;k++){
+    const a=k*cols+j,b=a+cols,c=a+1,d2=b+1;
+    idx.push(a,b,c, b,d2,c);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const m=new THREE.Mesh(g,mat);
+  m.receiveShadow=true;
+  return m;
+}
+
+/* ================= 材質 ================= */
+const matAsphalt=new THREE.MeshStandardMaterial({color:0x2d2e33,roughness:0.95});
+const matGrassStrip=new THREE.MeshStandardMaterial({color:0x4d6136,roughness:1});
+const matCliff=new THREE.MeshStandardMaterial({color:0x6d5c4b,roughness:1});
+const matShelf=new THREE.MeshStandardMaterial({color:0x5c5145,roughness:1});
+const matLine=new THREE.MeshStandardMaterial({color:0xe8e4d5,roughness:0.8});
+const matLand=new THREE.MeshStandardMaterial({color:0x49592f,roughness:1});
+
+/* 公路 */
+scene.add(ribbon([{o:-3.6,y:0.01},{o:3.6,y:0.01}],matAsphalt));
+/* 路緣白線 */
+scene.add(ribbon([{o:3.15,y:0.022},{o:3.42,y:0.022}],matLine));
+scene.add(ribbon([{o:-3.42,y:0.022},{o:-3.15,y:0.022}],matLine));
+/* 崖邊草帶 */
+scene.add(ribbon([{o:-3.6,y:0.012},{o:-5.6,y:0.004}],matGrassStrip));
+/* 懸崖 + 潮間台地 */
+const cliffMesh=ribbon([
+  {o:-5.6,y:0.005},{o:-6.15,y:-1.6},{o:-5.9,y:-7},{o:-6.5,y:-11.9},
+  {o:-3,y:-12.05},{o:12,y:-12.18},{o:30,y:-12.45},{o:46,y:-14}
+],matCliff);
+scene.add(cliffMesh);
+const shelfMesh=ribbon([{o:2,y:-12.06},{o:12,y:-12.19},{o:30,y:-12.46},{o:46,y:-14}],matShelf);
+scene.add(shelfMesh);
+
+/* 外側陸地填充帶 */
+(function(){
+  const cols=NS+1,pos=new Float32Array(cols*2*3),idx=[];
+  for(let j=0;j<cols;j++){
+    const jj=j%NS,p=P[jj],s=S[jj];
+    const v1=p.clone().addScaledVector(s,-4.15);v1.y=0.005;
+    const dir=V3(p.x,0,p.z).normalize();
+    const v2=dir.clone().multiplyScalar(206);v2.y=-0.45;
+    pos.set([v1.x,v1.y,v1.z,v2.x,v2.y,v2.z],j*6);
+  }
+  for(let j=0;j<NS;j++){
+    const a=j*2,b=a+1,c=a+2,d=a+3;
+    idx.push(a,b,c, b,d,c);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  g.setIndex(idx);g.computeVertexNormals();
+  const m=new THREE.Mesh(g,matLand);m.receiveShadow=true;scene.add(m);
+})();
+/* 遼闊陸地 */
+const landRing=new THREE.Mesh(new THREE.RingGeometry(204,1800,110,1),matLand);
+landRing.rotation.x=-Math.PI/2;landRing.position.y=-0.46;
+landRing.receiveShadow=true;scene.add(landRing);
+
+/* ================= 海洋（動態波浪 + 天空反射） ================= */
+const oceanU={
+  uTime:{value:0},
+  uSunDir:{value:V3(0,0.2,1).normalize()},
+  uSunColor:{value:new THREE.Color(0xffb060)},
+  uSkyLow:{value:new THREE.Color(0xff9a55)},
+  uDeep:{value:new THREE.Color(0x0a2c40)},
+  uShallow:{value:new THREE.Color(0x1c6478)},
+  uFog:{value:new THREE.Color(0xff9a55)},
+};
+const ocean=new THREE.Mesh(new THREE.PlaneGeometry(3600,3600,150,150),
+ new THREE.ShaderMaterial({
+  uniforms:oceanU,
+  vertexShader:`
+    uniform float uTime; varying vec3 vW;
+    void main(){
+      vec4 w=modelMatrix*vec4(position,1.0);
+      float h=sin(w.x*0.05+uTime*1.15)*0.34+sin(w.z*0.068-uTime*0.85)*0.28
+             +sin((w.x+w.z)*0.11+uTime*1.7)*0.16;
+      w.y+=h; vW=w.xyz;
+      gl_Position=projectionMatrix*viewMatrix*w;
+    }`,
+  fragmentShader:`
+    uniform vec3 uSunDir,uSunColor,uSkyLow,uDeep,uShallow,uFog;
+    varying vec3 vW;
+    void main(){
+      vec3 n=normalize(cross(dFdx(vW),dFdy(vW)));
+      if(n.y<0.0)n=-n;
+      vec3 viewDir=normalize(cameraPosition-vW);
+      float fres=pow(1.0-max(dot(n,viewDir),0.0),3.0);
+      vec3 base=mix(uDeep,uShallow,clamp(n.y*0.5+0.35,0.0,1.0));
+      vec3 col=mix(base,uSkyLow,fres*0.8);
+      vec3 r=reflect(normalize(vW-cameraPosition),n);
+      float sd=max(dot(r,uSunDir),0.0);
+      col+=uSunColor*(pow(sd,220.0)*2.6+pow(sd,26.0)*0.4);
+      float fogF=smoothstep(220.0,1700.0,length(cameraPosition-vW));
+      col=mix(col,uFog,fogF);
+      gl_FragColor=vec4(col,1.0);
+    }`
+ }));
+ocean.rotation.x=-Math.PI/2;ocean.position.y=-12.6;
+scene.add(ocean);
+
+/* ================= 天空（程序化漸層 + 太陽） ================= */
+const skyU={
+  uSunDir:{value:V3(0,0.2,1).normalize()},
+  uZenith:{value:new THREE.Color(0x27498c)},
+  uHorizon:{value:new THREE.Color(0xff9248)},
+  uSunColor:{value:new THREE.Color(0xffc27a)},
+};
+const sky=new THREE.Mesh(new THREE.SphereGeometry(2600,32,24),
+ new THREE.ShaderMaterial({
+  uniforms:skyU,side:THREE.BackSide,depthWrite:false,fog:false,
+  vertexShader:`varying vec3 vW;void main(){vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader:`
+    uniform vec3 uSunDir,uZenith,uHorizon,uSunColor; varying vec3 vW;
+    void main(){
+      vec3 d=normalize(vW);
+      float h=clamp(d.y,-1.0,1.0);
+      float t=pow(1.0-clamp(h,0.0,1.0),2.4);
+      vec3 col=mix(uZenith,uHorizon,t);
+      col=mix(col,uHorizon*0.92,clamp(-h*4.0,0.0,1.0));
+      float s=max(dot(d,normalize(uSunDir)),0.0);
+      col+=uSunColor*(pow(s,1200.0)*3.2+pow(s,60.0)*0.55+pow(s,6.0)*0.16);
+      gl_FragColor=vec4(col,1.0);
+    }`
+ }));
+scene.add(sky);
+
+/* ================= 燈光 ================= */
+const hemi=new THREE.HemisphereLight(0x8fa8c8,0x4a4034,0.55);scene.add(hemi);
+const amb=new THREE.AmbientLight(0xffe2c0,0.18);scene.add(amb);
+const sun=new THREE.DirectionalLight(0xffb060,2.2);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-26;sun.shadow.camera.right=26;
+sun.shadow.camera.top=26;sun.shadow.camera.bottom=-26;
+sun.shadow.camera.near=1;sun.shadow.camera.far=260;
+sun.shadow.bias=-0.0004;sun.shadow.normalBias=0.03;
+scene.add(sun);scene.add(sun.target);
+/* 路燈點光源池 */
+const lampPool=[];
+for(let i=0;i<4;i++){
+  const L=new THREE.PointLight(0xffc27a,0,30,2);
+  scene.add(L);lampPool.push(L);
+}
+
+/* =================  Instanced 小工具 ================= */
+const dummy=new THREE.Object3D();
+function fillInstances(mesh,list){
+  list.forEach((d,i)=>{
+    dummy.position.copy(d.p);
+    dummy.quaternion.copy(d.q||new THREE.Quaternion());
+    dummy.scale.copy(d.s||V3(1,1,1));
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i,dummy.matrix);
+  });
+  mesh.instanceMatrix.needsUpdate=true;
+}
+
+/* ================= 護欄 / 標線 / 路燈 / 路牌 / 樹木 / 礁石 / 草 ================= */
+/* 中央虛線 */
+(function(){
+  const list=[];
+  for(let j=0;j<NS;j+=3){
+    const q=new THREE.Quaternion().setFromUnitVectors(V3(0,0,1),T[j]);
+    list.push({p:P[j].clone().setY(0.03),q});
+  }
+  const m=new THREE.InstancedMesh(new THREE.BoxGeometry(0.14,0.02,2.1),
+    new THREE.MeshStandardMaterial({color:0xf2ecd8,roughness:0.7}),list.length);
+  fillInstances(m,list);scene.add(m);
+})();
+/* 護欄樁 + 雙橫桿 */
+(function(){
+  const posts=[],rails=[];
+  for(let j=0;j<NS;j+=4){
+    const p=P[j].clone().addScaledVector(S[j],-4.12);posts.push({p});
+    const j2=(j+2)%NS;
+    const mid=P[j2].clone().addScaledVector(S[j2],-4.12);
+    const q=new THREE.Quaternion().setFromUnitVectors(V3(1,0,0),T[(j+2)%NS]);
+    rails.push({p:mid.clone().setY(0.48),q});
+    rails.push({p:mid.clone().setY(0.70),q});
+  }
+  const pm=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.045,0.05,0.85,6),
+    new THREE.MeshStandardMaterial({color:0xaeb6bd,metalness:0.7,roughness:0.45}),posts.length);
+  fillInstances(pm,posts);pm.castShadow=true;scene.add(pm);
+  const rm=new THREE.InstancedMesh(new THREE.BoxGeometry(5.4,0.075,0.05),
+    new THREE.MeshStandardMaterial({color:0xbcc4cb,metalness:0.75,roughness:0.4}),rails.length);
+  fillInstances(rm,rails);rm.castShadow=true;scene.add(rm);
+})();
+/* 路燈 */
+const lampBulbs=[];
+(function(){
+  const matPole=new THREE.MeshStandardMaterial({color:0x39404a,metalness:0.8,roughness:0.4});
+  const matBulb=new THREE.MeshStandardMaterial({color:0xffe6b8,emissive:0xffb45e,emissiveIntensity:0.3});
+  window.__bulbMat=matBulb;
+  const g=new THREE.Group();
+  for(let j=0;j<NS;j+=28){
+    const base=P[j].clone().addScaledVector(S[j],-4.95);
+    const q=new THREE.Quaternion().setFromUnitVectors(V3(0,0,1),S[j]);
+    const lamp=new THREE.Group();
+    lamp.position.copy(base);lamp.quaternion.copy(q);
+    const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.09,5.3,8),matPole);
+    pole.position.y=2.65;pole.castShadow=true;lamp.add(pole);
+    const arm=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,1.5,6),matPole);
+    arm.position.set(0,5.22,0.66);arm.rotation.x=Math.PI/2.35;lamp.add(arm);
+    const head=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.12,0.5),matPole);
+    head.position.set(0,5.42,1.32);lamp.add(head);
+    const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.12,8,8),matBulb);
+    bulb.position.set(0,5.33,1.32);lamp.add(bulb);
+    g.add(lamp);
+    lampBulbs.push(base.clone().addScaledVector(S[j],1.32).setY(5.33));
+  }
+  scene.add(g);
+})();
+/* 路牌 */
+(function(){
+  const matPost=new THREE.MeshStandardMaterial({color:0x6b737c,metalness:0.7,roughness:0.4});
+  const matBoard=new THREE.MeshStandardMaterial({color:0x2b5ea7,roughness:0.5});
+  const matStripe=new THREE.MeshStandardMaterial({color:0xf2f2ee,roughness:0.5});
+  [0.12,0.37,0.61,0.84].forEach(f=>{
+    const j=Math.floor(f*NS);
+    const g=new THREE.Group();
+    const pos=P[j].clone().addScaledVector(S[j],-4.6);
+    g.position.copy(pos);
+    g.quaternion.setFromUnitVectors(V3(0,0,1),T[j]);
+    const p1=new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,2.4,6),matPost);
+    p1.position.set(-0.5,1.2,0);g.add(p1);
+    const p2=p1.clone();p2.position.x=0.5;g.add(p2);
+    const board=new THREE.Mesh(new THREE.BoxGeometry(1.6,0.62,0.05),matBoard);
+    board.position.y=2.15;board.castShadow=true;g.add(board);
+    const s1=new THREE.Mesh(new THREE.BoxGeometry(1.3,0.07,0.06),matStripe);
+    s1.position.y=2.3;g.add(s1);
+    const s2=s1.clone();s2.position.y=2.0;g.add(s2);
+    scene.add(g);
+  });
+})();
+/* 樹木 */
+(function(){
+  const matTrunk=new THREE.MeshStandardMaterial({color:0x5b4632,roughness:1});
+  const matLeaf1=new THREE.MeshStandardMaterial({color:0x3d5c31,roughness:1});
+  const matLeaf2=new THREE.MeshStandardMaterial({color:0x476a38,roughness:1});
+  for(let i=0;i<85;i++){
+    const j=Math.floor(Math.random()*NS);
+    const off=rnd(5.5,26);
+    const p=P[j].clone().addScaledVector(S[j],-off);
+    const h=rnd(1.7,3.2);
+    const g=new THREE.Group();g.position.set(p.x,-0.05,p.z);
+    const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.16,h,6),matTrunk);
+    trunk.position.y=h/2;trunk.castShadow=true;g.add(trunk);
+    const n=2+Math.floor(Math.random()*2);
+    for(let k=0;k<n;k++){
+      const leaf=new THREE.Mesh(new THREE.SphereGeometry(rnd(0.6,1.1),7,6),k%2?matLeaf1:matLeaf2);
+      leaf.position.set(rnd(-0.4,0.4),h+rnd(-0.2,0.5),rnd(-0.4,0.4));
+      leaf.scale.y=0.85;leaf.castShadow=true;g.add(leaf);
+    }
+    scene.add(g);
+  }
+})();
+/* 礁石 */
+(function(){
+  const matRock=new THREE.MeshStandardMaterial({color:0x685a4d,roughness:1});
+  const list=[];
+  for(let i=0;i<60;i++){
+    const j=Math.floor(Math.random()*NS);
+    const water=i>44;
+    const off=water?rnd(44,70):rnd(8,40);
+    const p=P[j].clone().addScaledVector(S[j],off);
+    p.y=(water?-13.1:-12.1)+rnd(-0.2,0.3);
+    const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(rnd(0,3),rnd(0,6),rnd(0,3)));
+    list.push({p,q,s:V3(rnd(0.5,2.4),rnd(0.4,1.8),rnd(0.5,2.4))});
+  }
+  const m=new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1,1),matRock,list.length);
+  fillInstances(m,list);m.castShadow=true;scene.add(m);
+})();
+/* 草（會隨風搖曳） */
+const grassU={uTime:{value:0}};
+(function(){
+  const geo=new THREE.ConeGeometry(0.035,0.42,4);
+  geo.translate(0,0.21,0);
+  const mat=new THREE.MeshStandardMaterial({color:0x5a7c3c,roughness:1});
+  mat.onBeforeCompile=(sh)=>{
+    sh.uniforms.uTime=grassU.uTime;
+    sh.vertexShader='uniform float uTime;\n'+sh.vertexShader;
+    sh.vertexShader=sh.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float gph=clamp(transformed.y/0.42,0.0,1.0);
+        float gsw=sin(uTime*2.3+instanceMatrix[3][0]*0.7+instanceMatrix[3][2]*0.9);
+        transformed.x+=gsw*0.20*gph*gph;
+        transformed.z+=gsw*0.11*gph*gph;
+      #endif
+    `);
+  };
+  const list=[];
+  for(let i=0;i<2600;i++){
+    const j=Math.floor(Math.random()*NS);
+    const side=Math.random()<0.4?-1:1;  // -1 崖邊草帶 / 1 外側草地
+    let off,y;
+    if(side<0){off=rnd(3.8,5.5);y=0.0;}
+    else{off=rnd(4.6,20);y=-0.02-off*0.002;}
+    const p=P[j].clone().addScaledVector(S[j],side<0?-off:off);
+    p.x+=rnd(-0.5,0.5);p.z+=rnd(-0.5,0.5);
+    list.push({p,s:V3(rnd(0.7,1.5),rnd(0.7,1.6),rnd(0.7,1.5)),
+      q:new THREE.Quaternion().setFromEuler(new THREE.Euler(rnd(-0.15,0.15),rnd(0,6),rnd(-0.15,0.15)))});
+  }
+  const m=new THREE.InstancedMesh(geo,mat,list.length);
+  fillInstances(m,list);scene.add(m);
+})();
+
+/* ================= 自行車 ================= */
+const matFrame=new THREE.MeshStandardMaterial({color:0x3a4653,metalness:0.9,roughness:0.3});
+const matNeon=new THREE.MeshStandardMaterial({color:0x46e6ff,emissive:0x2fd8ff,emissiveIntensity:1.6,metalness:0.4,roughness:0.3});
+const matTire=new THREE.MeshStandardMaterial({color:0x17181a,roughness:0.95});
+const matRim=new THREE.MeshStandardMaterial({color:0x9aa4ad,metalness:0.9,roughness:0.3});
+const matSpoke=new THREE.MeshStandardMaterial({color:0xc9d2da,metalness:0.95,roughness:0.25});
+const matDark=new THREE.MeshStandardMaterial({color:0x24272d,metalness:0.85,roughness:0.4});
+
+function tube(a,b,r,mat,parent){
+  const d=V3().subVectors(b,a),len=d.length();
+  const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,8),mat);
+  m.position.copy(a).addScaledVector(d,0.5);
+  m.quaternion.setFromUnitVectors(UP,d.normalize());
+  m.castShadow=true;parent.add(m);return m;
+}
+function makeWheel(withNeon){
+  const g=new THREE.Group();
+  const tire=new THREE.Mesh(new THREE.TorusGeometry(0.34,0.048,10,36),matTire);
+  tire.rotation.y=Math.PI/2;tire.castShadow=true;g.add(tire);
+  const rim=new THREE.Mesh(new THREE.TorusGeometry(0.295,0.022,8,32),matRim);
+  rim.rotation.y=Math.PI/2;g.add(rim);
+  if(withNeon){
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(0.278,0.008,6,32),matNeon);
+    ring.rotation.y=Math.PI/2;g.add(ring);
+  }
+  const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.1,10),matDark);
+  hub.rotation.z=Math.PI/2;g.add(hub);
+  for(let k=0;k<10;k++){
+    const sp=new THREE.Mesh(new THREE.CylinderGeometry(0.006,0.006,0.56,4),matSpoke);
+    sp.rotation.x=k/10*Math.PI;g.add(sp);
+  }
+  return g;
+}
+const rig=new THREE.Group();scene.add(rig);          // 位置 + 朝向 + 傾斜
+const bike=new THREE.Group();rig.add(bike);          // 車體
+const wheelR=makeWheel(false),wheelF=makeWheel(true);
+wheelR.position.set(0,0.34,-0.58);bike.add(wheelR);
+wheelF.position.set(0,0.34,0.58);bike.add(wheelF);
+/* 飛輪（卡式） */
+const cassette=new THREE.Mesh(new THREE.TorusGeometry(0.055,0.014,6,18),matDark);
+cassette.rotation.y=Math.PI/2;cassette.position.x=0.06;wheelR.add(cassette);
+
+const A=V3(0,0.34,-0.58),B=V3(0,0.40,-0.06),C=V3(0,1.00,-0.42),
+      D=V3(0,1.02,0.44),E=V3(0,0.80,0.50),F=V3(0,0.34,0.58);
+tube(B,E,0.030,matFrame,bike);                        // 下管
+tube(C,D,0.026,matFrame,bike);                        // 上管
+tube(B,C,0.026,matFrame,bike);                        // 座管
+tube(D,E,0.032,matFrame,bike);                        // 頭管
+/* 五通兩側：鏈條蓋 / 後下叉 / 後上叉 */
+tube(V3(0.05,B.y,B.z),V3(0.05,A.y,A.z),0.018,matFrame,bike);
+tube(V3(-0.05,B.y,B.z),V3(-0.05,A.y,A.z),0.018,matFrame,bike);
+tube(V3(0.05,C.y,C.z),V3(0.05,A.y,A.z),0.015,matFrame,bike);
+tube(V3(-0.05,C.y,C.z),V3(-0.05,A.y,A.z),0.015,matFrame,bike);
+/* 前叉 */
+tube(V3(0.05,E.y,E.z),V3(0.05,F.y,F.z),0.017,matFrame,bike);
+tube(V3(-0.05,E.y,E.z),V3(-0.05,F.y,F.z),0.017,matFrame,bike);
+/* 未來感發光條 */
+(function(){
+  const d=V3().subVectors(E,B),len=d.length();
+  const strip=new THREE.Mesh(new THREE.BoxGeometry(0.012,0.02,len*0.8),matNeon);
+  strip.position.copy(B).addScaledVector(d,0.45).add(V3(0.033,0.012,0));
+  strip.quaternion.setFromUnitVectors(V3(0,0,1),d.clone().normalize());
+  bike.add(strip);
+})();
+/* 手把 */
+tube(D,V3(0,1.12,0.52),0.024,matFrame,bike);
+(function(){
+  const bar=new THREE.Mesh(new THREE.CylinderGeometry(0.02,0.02,0.54,8),matFrame);
+  bar.rotation.z=Math.PI/2;bar.position.set(0,1.12,0.52);bar.castShadow=true;bike.add(bar);
+  const gripL=new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.028,0.13,8),matTire);
+  gripL.rotation.z=Math.PI/2;gripL.position.set(0.245,1.12,0.52);bike.add(gripL);
+  const gripR=gripL.clone();gripR.position.x=-0.245;bike.add(gripR);
+})();
+/* 坐墊 */
+(function(){
+  const seat=new THREE.Mesh(new THREE.BoxGeometry(0.17,0.055,0.30),matTire);
+  seat.position.set(0,1.02,-0.44);seat.castShadow=true;bike.add(seat);
+  const nose=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.045,0.18),matTire);
+  nose.position.set(0,1.015,-0.27);bike.add(nose);
+})();
+/* 曲柄 + 踏板 + 牙盤 */
+const crankR=new THREE.Group(),crankL=new THREE.Group();
+crankR.position.copy(B);crankL.position.copy(B);
+bike.add(crankR);bike.add(crankL);
+const pedalR=new THREE.Group(),pedalL=new THREE.Group();
+(function(){
+  const armGeo=new THREE.BoxGeometry(0.024,0.17,0.042);armGeo.translate(0,0.085,0);
+  const armR=new THREE.Mesh(armGeo,matDark);crankR.add(armR);
+  const armL=new THREE.Mesh(armGeo,matDark);armL.rotation.x=Math.PI;crankL.add(armL);
+  const plate=new THREE.BoxGeometry(0.055,0.016,0.12);
+  const pr=new THREE.Mesh(plate,matTire);pedalR.add(pr);
+  const pl=new THREE.Mesh(plate,matTire);pedalL.add(pl);
+  pedalR.position.set(0.115,0.17,0);pedalL.position.set(-0.115,0.17,0);
+  crankR.add(pedalR);crankL.add(pedalL);
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(0.115,0.013,6,24),matDark);
+  ring.rotation.y=Math.PI/2;crankR.add(ring);
+})();
+/* 链条 */
+const CHAIN_N=16;
+const chainMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(0.022,0.022,0.055),
+  new THREE.MeshStandardMaterial({color:0x3a3f46,metalness:0.9,roughness:0.35}),CHAIN_N);
+bike.add(chainMesh);
+const chainA=V3(0.078,0.515,-0.06),chainB=V3(0.078,0.396,-0.58);
+const chainA2=V3(0.078,0.283,-0.06),chainB2=V3(0.078,0.288,-0.58);
+function updateChain(ang){
+  const runs=[[chainA,chainB],[chainA2,chainB2]];
+  const half=CHAIN_N/2;
+  let idx=0;
+  for(let r=0;r<2;r++){
+    const a=runs[r][0],b=runs[r][1];
+    const d=V3().subVectors(b,a),len=d.length();
+    const q=new THREE.Quaternion().setFromUnitVectors(V3(0,0,1),d.clone().normalize());
+    for(let k=0;k<half;k++){
+      let f=(k/half+ (ang*0.05)%1)%1;
+      dummy.position.copy(a).addScaledVector(d,f);
+      dummy.quaternion.copy(q);dummy.scale.setScalar(1);
+      dummy.updateMatrix();chainMesh.setMatrixAt(idx++,dummy.matrix);
+    }
+  }
+  chainMesh.instanceMatrix.needsUpdate=true;
+}
+
+/* ================= 鵜鵠 ================= */
+const matFeather=new THREE.MeshStandardMaterial({color:0xf4efe3,roughness:0.85});
+const matFeather2=new THREE.MeshStandardMaterial({color:0xe6dcc6,roughness:0.9});
+const matWing=new THREE.MeshStandardMaterial({color:0xdcd4c2,roughness:0.85});
+const matWingTip=new THREE.MeshStandardMaterial({color:0x596071,roughness:0.8});
+const matBeak=new THREE.MeshStandardMaterial({color:0xe8a13c,roughness:0.55});
+const matPouch=new THREE.MeshStandardMaterial({color:0xf2bc60,roughness:0.6});
+const matLeg=new THREE.MeshStandardMaterial({color:0xe0862f,roughness:0.7});
+const matEyeR=new THREE.MeshStandardMaterial({color:0xd8c24a,roughness:0.4});
+const matEyeP=new THREE.MeshStandardMaterial({color:0x111114,roughness:0.3});
+
+const pel=new THREE.Group();rig.add(pel);            // 鵜鵠根（隨車傾斜）
+pel.position.z=0.12;                                 // 稍微前移、坐姿置中
+
+/* 身體 */
+const bodyG=new THREE.Group();pel.add(bodyG);
+(function(){
+  const body=new THREE.Mesh(new THREE.SphereGeometry(1,18,14),matFeather);
+  body.scale.set(0.36,0.33,0.52);body.position.set(0,1.42,-0.55);
+  body.castShadow=true;bodyG.add(body);
+  const chest=new THREE.Mesh(new THREE.SphereGeometry(1,14,12),matFeather);
+  chest.scale.set(0.28,0.30,0.26);chest.position.set(0,1.40,-0.18);
+  chest.castShadow=true;bodyG.add(chest);
+  /* 腹部羽毛層次 */
+  for(let r=0;r<2;r++)for(let k=0;k<6;k++){
+    const f=new THREE.Mesh(new THREE.SphereGeometry(1,8,6),k%2?matFeather2:matFeather);
+    f.scale.set(0.085,0.042,0.13);
+    const ang=(k/5-0.5)*1.6;
+    f.position.set(Math.sin(ang)*0.30*(r?0.9:1),1.30-r*0.10,-0.52+Math.cos(ang)*0.16-(r?0.06:0));
+    bodyG.add(f);
+  }
+  /* 尾羽扇 */
+  for(let k=0;k<6;k++){
+    const t=new THREE.Mesh(new THREE.BoxGeometry(0.055,0.012,0.34),k%2?matFeather2:matWing);
+    const off=(k-2.5)*0.17;
+    t.position.set(Math.sin(off)*0.30,1.36-Math.abs(off)*0.06,-1.02);
+    t.rotation.y=off;t.rotation.x=-0.18;
+    t.castShadow=true;bodyG.add(t);
+  }
+})();
+/* 頸部 */
+(function(){
+  const neckCurve=new THREE.QuadraticBezierCurve3(V3(0,1.56,-0.40),V3(0.02,2.02,-0.22),V3(0,2.06,0.08));
+  const geo=new THREE.TubeGeometry(neckCurve,14,0.088,8);
+  const neck=new THREE.Mesh(geo,matFeather);
+  neck.castShadow=true;pel.add(neck);
+})();
+/* 頭部群組（可轉動 / 回頭看） */
+const headG=new THREE.Group();headG.position.set(0,2.06,0.08);pel.add(headG);
+(function(){
+  const skull=new THREE.Mesh(new THREE.SphereGeometry(0.155,14,12),matFeather);
+  skull.scale.set(0.9,0.95,1.1);skull.castShadow=true;headG.add(skull);
+  for(const sx of[-1,1]){
+    const eye=new THREE.Mesh(new THREE.SphereGeometry(0.038,8,8),matEyeR);
+    eye.position.set(sx*0.095,0.05,0.10);headG.add(eye);
+    const pupil=new THREE.Mesh(new THREE.SphereGeometry(0.02,6,6),matEyeP);
+    pupil.position.set(sx*0.108,0.05,0.125);headG.add(pupil);
+  }
+  /* 長嘴 */
+  const beak=new THREE.Mesh(new THREE.CylinderGeometry(0.024,0.048,0.76,8),matBeak);
+  beak.rotation.x=Math.PI/2;beak.position.set(0,-0.012,0.48);
+  beak.castShadow=true;headG.add(beak);
+  const hook=new THREE.Mesh(new THREE.ConeGeometry(0.022,0.07,6),matBeak);
+  hook.position.set(0,-0.02,0.86);hook.rotation.x=0.6;headG.add(hook);
+  /* 喉囊 */
+  const pouch=new THREE.Mesh(new THREE.SphereGeometry(1,12,10),matPouch);
+  pouch.scale.set(0.068,0.115,0.30);pouch.position.set(0,-0.08,0.40);
+  pouch.castShadow=true;headG.add(pouch);
+  /* 頭後羽冠 */
+  for(let k=0;k<3;k++){
+    const c=new THREE.Mesh(new THREE.SphereGeometry(1,6,6),matFeather2);
+    c.scale.set(0.03,0.02,0.07);
+    c.position.set(rnd(-0.05,0.05),0.08-k*0.03,-0.14);
+    headG.add(c);
+  }
+})();
+/* 翅膀（三層羽毛） */
+function makeWing(mirror){
+  const g=new THREE.Group();
+  g.position.set(mirror*0.29,1.55,-0.48);
+  const cover=new THREE.Mesh(new THREE.SphereGeometry(1,12,10),matWing);
+  cover.scale.set(0.085,0.16,0.38);cover.position.set(mirror*0.03,-0.02,-0.34);
+  cover.castShadow=true;g.add(cover);
+  const layers=[
+    {n:4,len:0.30,z0:-0.52,x0:0.02,mat:matFeather2,fan:0.10},
+    {n:5,len:0.38,z0:-0.62,x0:0.03,mat:matWing,fan:0.16},
+    {n:5,len:0.48,z0:-0.72,x0:0.04,mat:matWingTip,fan:0.22},
+  ];
+  layers.forEach((L,li)=>{
+    for(let k=0;k<L.n;k++){
+      const f=k/(L.n-1)-0.5;
+      const geo=new THREE.BoxGeometry(0.015,0.095,L.len);
+      geo.translate(0,0,-L.len/2);
+      const fe=new THREE.Mesh(geo,L.mat);
+      fe.position.set(mirror*L.x0,-0.02-li*0.035,L.z0);
+      fe.rotation.y=mirror*f*L.fan*2.2;
+      fe.rotation.z=mirror*(-0.06-li*0.05+f*0.22);
+      fe.castShadow=true;g.add(fe);
+    }
+  });
+  pel.add(g);
+  return g;
+}
+const wingR=makeWing(1),wingL=makeWing(-1);
+
+/* 雙腿（IK：跨大leg → 膁臁 → 腳掌） */
+function makeLeg(mirror){
+  const hipX=mirror*0.17;
+  const thighG=new THREE.Group();thighG.position.set(hipX,1.04,-0.32);pel.add(thighG);
+  const L1=0.46,L2=0.52;
+  const thighGeo=new THREE.CylinderGeometry(0.055,0.04,L1,8);thighGeo.translate(0,-L1/2,0);
+  const thigh=new THREE.Mesh(thighGeo,matFeather2);thigh.castShadow=true;thighG.add(thigh);
+  const kneeG=new THREE.Group();kneeG.position.y=-L1;thighG.add(kneeG);
+  const shinGeo=new THREE.CylinderGeometry(0.032,0.026,L2,7);shinGeo.translate(0,-L2/2,0);
+  const shin=new THREE.Mesh(shinGeo,matLeg);shin.castShadow=true;kneeG.add(shin);
+  const footG=new THREE.Group();footG.position.y=-L2;kneeG.add(footG);
+  const foot=new THREE.Mesh(new THREE.BoxGeometry(0.09,0.028,0.17),matLeg);
+  foot.position.set(0,-0.014,0.02);footG.add(foot);
+  return {thighG,kneeG,footG,L1,L2,hip:V3(hipX,1.04+pel.position.y,-0.32+pel.position.z),mirror};
+}
+const legR=makeLeg(1),legL=makeLeg(-1);
+rig.traverse(o=>{if(o.isMesh)o.castShadow=true;});
+
+/* ================= 雲朵 ================= */
+const clouds=[];
+(function(){
+  const mat=new THREE.MeshStandardMaterial({color:0xfff4e4,roughness:1,transparent:true,opacity:0.88,
+    emissive:0x8a6a5a,emissiveIntensity:0.5});
+  for(let i=0;i<10;i++){
+    const g=new THREE.Group();
+    const a=rnd(0,Math.PI*2),r=rnd(320,760);
+    g.position.set(Math.cos(a)*r,rnd(70,170),Math.sin(a)*r);
+    const n=4+Math.floor(Math.random()*3);
+    for(let k=0;k<n;k++){
+      const s=new THREE.Mesh(new THREE.SphereGeometry(1,8,7),mat);
+      s.scale.set(rnd(14,30),rnd(4,7),rnd(9,16));
+      s.position.set(rnd(-22,22),rnd(-3,3),rnd(-10,10));
+      g.add(s);
+    }
+    scene.add(g);clouds.push(g);
+  }
+})();
+
+/* ================= 海鳥 ================= */
+function makeGull(){
+  const g=new THREE.Group();
+  const matW=new THREE.MeshStandardMaterial({color:0xf2f2ee,roughness:0.8,side:THREE.DoubleSide});
+  const matG=new THREE.MeshStandardMaterial({color:0x9aa2ad,roughness:0.8});
+  const body=new THREE.Mesh(new THREE.ConeGeometry(0.09,0.5,7),matW);
+  body.rotation.x=Math.PI/2;g.add(body);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.07,7,6),matW);
+  head.position.z=0.26;g.add(head);
+  const beak=new THREE.Mesh(new THREE.ConeGeometry(0.02,0.09,5),matBeak);
+  beak.rotation.x=Math.PI/2;beak.position.z=0.35;g.add(beak);
+  const tail=new THREE.Mesh(new THREE.BoxGeometry(0.14,0.012,0.14),matG);
+  tail.position.z=-0.27;g.add(tail);
+  const wgeo=new THREE.BoxGeometry(0.55,0.012,0.17);wgeo.translate(0.28,0,0);
+  const wl=new THREE.Group(),wr=new THREE.Group();
+  const mwl=new THREE.Mesh(wgeo,matW);wl.add(mwl);
+  const mwr=new THREE.Mesh(wgeo,matG);wr.add(mwr);
+  wr.scale.x=-1;
+  wl.position.set(0.05,0.02,0);wr.position.set(-0.05,0.02,0);
+  g.add(wl);g.add(wr);
+  scene.add(g);
+  return {g,wl,wr,ph:rnd(0,6)};
+}
+const gulls=[];
+for(let i=0;i<6;i++){
+  gulls.push(Object.assign(makeGull(),{
+    cx:rnd(-40,40),cz:rnd(-40,40),cr:rnd(40,120),
+    cy:rnd(1,16),w:rnd(0.05,0.12)*(Math.random()<0.5?1:-1),a:rnd(0,6)
+  }));
+}
+/* 前方障礙海鳥 */
+const obsGull=Object.assign(makeGull(),{active:false,age:0,tG:0,lat0:0});
+
+/* ================= 控制 ================= */
+const keys={};
+addEventListener('keydown',e=>{
+  keys[e.code]=true;
+  if(e.code==='Space'){spreadBurst=1.4;e.preventDefault();}
+  if(e.code==='KeyC'){camSel=1-camSel;camAutoT=0;}
+});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+/* ================= 狀態 ================= */
+let tRoad=0,speed=8.5,distance=0,crankAng=0,wheelAng=0;
+let lat=0,lean=0,spread=0.18,spreadBurst=0;
+let lookTimer=rnd(6,12),lookAmt=0,lookTarget=0;
+let camSel=0,camW=0,camAutoT=0;
+let gullTimer=rnd(5,9);
+let avoidTarget=0;
+let time=0;
+const rigPos=V3(),rigFwd=V3(),rigS=V3();
+
+const hSpeed=document.getElementById('hSpeed'),
+      hDist=document.getElementById('hDist'),
+      hFps=document.getElementById('hFps'),
+      hCam=document.getElementById('hCam');
+
+/* ================= 主循環 ================= */
+const clock=new THREE.Clock();
+let fpsAcc=0,fpsN=0,fpsT=0;
+
+function frame(){
+  requestAnimationFrame(frame);
+  const dt=Math.min(clock.getDelta(),0.05);
+  time+=dt;
+
+  /* ---- 速度 ---- */
+  let target=speed;
+  if(keys['KeyW']||keys['ArrowUp'])target=speed+14;
+  if(keys['KeyS']||keys['ArrowDown'])target=speed-12;
+  speed+=clamp(target-speed,-10*dt,8*dt);
+  speed=clamp(speed,3,26);
+  distance+=speed*dt;
+  tRoad=(tRoad+speed*dt/roadLen)%1;
+
+  /* ---- 道路資訊 ---- */
+  const p=curve.getPointAt(tRoad);
+  const tg=curve.getTangentAt(tRoad).normalize();
+  let sd=V3().crossVectors(UP,tg).normalize();
+  if(sd.dot(V3(-p.x,0,-p.z))<0)sd.multiplyScalar(-1);
+  const tg1=curve.getTangentAt((tRoad+0.002)%1).normalize();
+  const kappa=(tg.z*tg1.x-tg.x*tg1.z)/(0.002*roadLen);   // 帶符號曲率
+
+  /* ---- 转向 / 避讓 ---- */
+  let steer=0;
+  if(keys['KeyA']||keys['ArrowLeft'])steer+=1;
+  if(keys['KeyD']||keys['ArrowRight'])steer-=1;
+  if(avoidTarget!==0&&!keys['KeyA']&&!keys['KeyD'])steer=avoidTarget>0?0.7:-0.7;
+  lat+=steer*2.6*(speed/12)*dt;
+  if(Math.abs(avoidTarget)>0.01&&steer!==0)lat+=steer*1.2*dt;
+  if(Math.abs(avoidTarget)>0.01)avoidTarget*=Math.pow(0.4,dt);
+  lat=clamp(lat,-2.6,2.6);
+
+  /* ---- 車身姿態 ---- */
+  const leanTarget=clamp(-(speed*speed*kappa/9.81)-steer*0.16,-0.6,0.6);
+  lean+=(leanTarget-lean)*Math.min(1,dt*4);
+  rigPos.copy(p).addScaledVector(sd,lat);
+  rigPos.y=0.012*Math.sin(crankAng*2)+0.008*Math.sin(time*9)*speed/26;
+  rig.position.copy(rigPos);
+  rig.quaternion.identity();
+  rig.lookAt(rigPos.x+tg.x,rigPos.y+tg.y,rigPos.z+tg.z);
+  rig.rotateZ(lean);
+  rigFwd.copy(tg);rigS.copy(sd);
+
+  /* ---- 傳動 ---- */
+  crankAng+=speed/0.34/2.6*dt;
+  wheelAng+=speed/0.34*dt;
+  wheelR.rotation.x=-wheelAng;wheelF.rotation.x=-wheelAng;
+  crankR.rotation.x=crankAng;crankL.rotation.x=crankAng+Math.PI;
+  pedalR.rotation.x=-crankAng;pedalL.rotation.x=-(crankAng+Math.PI);
+  updateChain(crankAng);
+
+  /* ---- 腿部 IK（腳跟踏板） ---- */
+  function solveLeg(leg,phase,mirror){
+    const a=crankAng+phase;
+    const py=0.40+0.17*Math.cos(a),pz=-0.06+0.17*Math.sin(a);
+    const tx=mirror*0.13,ty=py+0.05,tz=pz;
+    const hx=leg.hip.x,hy=leg.hip.y,hz=leg.hip.z;
+    const h=tz-hz,v=hy-ty;
+    let d=Math.hypot(h,v);
+    d=clamp(d,0.1,leg.L1+leg.L2-0.005);
+    const theta=Math.atan2(h,v);
+    const ca=Math.acos(clamp((leg.L1*leg.L1+d*d-leg.L2*leg.L2)/(2*leg.L1*d),-1,1));
+    const cb=Math.acos(clamp((leg.L1*leg.L1+leg.L2*leg.L2-d*d)/(2*leg.L1*leg.L2),-1,1));
+    const tA=theta+ca;
+    leg.thighG.rotation.x=-tA;
+    leg.kneeG.rotation.x=Math.PI-cb;
+    leg.footG.rotation.x=-(leg.thighG.rotation.x+leg.kneeG.rotation.x);
+  }
+  solveLeg(legR,0,1);
+  solveLeg(legL,Math.PI,-1);
+
+  /* ---- 翅膀 ---- */
+  spreadBurst=Math.max(0,spreadBurst-dt);
+  const flapWobble=(spreadBurst>0)?Math.sin(time*9)*0.18:0;
+  const spTarget=(spreadBurst>0||Math.sin(time*0.37)>0.96)?1:0.16;
+  spread+=(spTarget-spread)*Math.min(1,dt*3);
+  const eff=clamp(spread+flapWobble,0,1.3);
+  wingR.rotation.z=-eff*1.0;wingR.rotation.y=eff*0.35;
+  wingL.rotation.z=eff*1.0;wingL.rotation.y=-eff*0.35;
+
+  /* ---- 頭部（路面注視 + 偶爾回頭） ---- */
+  lookTimer-=dt;
+  if(lookTimer<0){
+    if(lookTarget===0&&Math.random()<0.6){lookTarget=2.35;lookTimer=rnd(2,3);}
+    else{lookTarget=0;lookTimer=rnd(7,14);}
+  }
+  const roadYaw=clamp(kappa*speed*0.9,-0.4,0.4);
+  lookAmt+=(lookTarget-lookAmt)*Math.min(1,dt*2.2);
+  headG.rotation.y=lerp(roadYaw,-lookAmt,clamp(lookAmt,0,1));
+  headG.rotation.x=0.06*Math.sin(time*1.3)*0.3-lean*0.15;
+
+  /* ---- 海鳥 ---- */
+  for(const g of gulls){
+    g.a+=g.w*dt;
+    const x=g.cx+Math.cos(g.a)*g.cr,z=g.cz+Math.sin(g.a)*g.cr;
+    const y=g.cy+Math.sin(time*0.5+g.ph)*1.2;
+    g.g.position.set(x,y,z);
+    const nx=g.cx+Math.cos(g.a+0.05)*g.cr,nz=g.cz+Math.sin(g.a+0.05)*g.cr;
+    g.g.lookAt(nx,y,nz);
+    const f=Math.sin(time*6+g.ph)*0.55;
+    g.wl.rotation.z=f;g.wr.rotation.z=-f;
+  }
+  /* 前方障礙海鳥 + 自動避让 */
+  gullTimer-=dt;
+  if(gullTimer<0&&!obsGull.active){
+    obsGull.active=true;obsGull.age=0;
+    obsGull.tG=(tRoad+55/roadLen)%1;
+    obsGull.lat0=(Math.random()<0.5?-1:1)*rnd(5,8);
+    gullTimer=rnd(8,15);
+  }
+  if(obsGull.active){
+    obsGull.age+=dt;
+    const f=clamp(obsGull.age/4.5,0,1);
+    const gp=curve.getPointAt(obsGull.tG);
+    const gs=curve.getTangentAt(obsGull.tG);
+    let gsd=V3().crossVectors(UP,gs).normalize();
+    const latG=lerp(obsGull.lat0,-obsGull.lat0,f);
+    const pos2=gp.clone().addScaledVector(gsd,latG);
+    pos2.y=1.4+Math.sin(f*Math.PI)*1.2;
+    obsGull.g.position.copy(pos2);
+    const dir=V3().subVectors(pos2,gp).setY(0);
+    if(dir.lengthSq()>0.001)obsGull.g.lookAt(pos2.x+dir.x,pos2.y,pos2.z+dir.z);
+    const fl=Math.sin(time*10)*0.7;
+    obsGull.wl.rotation.z=fl;obsGull.wr.rotation.z=-fl;
+    const aheadDist=((obsGull.tG-tRoad+1)%1)*roadLen;
+    if(aheadDist<32&&aheadDist>3)avoidTarget=latG>0?1:-1;
+    if(obsGull.age>4.5){
+      obsGull.active=false;obsGull.g.position.set(600,30,-600);
+    }
+  }
+
+  /* ---- 雲 ---- */
+  for(const c of clouds){
+    c.rotation.y+=dt*0.004*(c.position.x>0?1:-1);
+  }
+
+  /* ---- 晝夜 / 太陽 ---- */
+  const cyc=(time/240+0.15)%1;
+  const el=(3+9*Math.cos(cyc*Math.PI*2))*Math.PI/180;
+  const az=2.4+cyc*Math.PI*0.9;
+  const sunDir=V3(Math.cos(az)*Math.cos(el),Math.sin(el),Math.sin(az)*Math.cos(el)).normalize();
+  const sinEl=Math.sin(el);
+  const dayF=clamp((sinEl+0.10)/0.32,0,1);
+  const duskF=clamp(1-Math.abs(sinEl)/0.25,0,1)*dayF;
+  const lampF=clamp((0.16-sinEl)/0.16,0,1);
+
+  sun.position.copy(rigPos).addScaledVector(sunDir,90);
+  sun.target.position.copy(rigPos);
+  sun.intensity=0.25+dayF*2.1;
+  const sunCol=new THREE.Color(0xff7a30).lerp(new THREE.Color(0xffe9c4),clamp((sinEl-0.02)/0.2,0,1));
+  sun.color.copy(sunCol);
+  hemi.intensity=0.16+dayF*0.5;
+  amb.intensity=0.10+dayF*0.14;
+  const zen=new THREE.Color(0x0d1a3d).lerp(new THREE.Color(0x2b559c),dayF);
+  const horDay=new THREE.Color(0xff9a4d);
+  const hor=new THREE.Color(0x3a3458).lerp(horDay,clamp(sinEl*9,0,1));
+  hor.lerp(new THREE.Color(0x2c2a4e),1-dayF*clamp(sinEl*9+0.6,0,1));
+  skyU.uSunDir.value.copy(sunDir);
+  skyU.uZenith.value.copy(zen);
+  skyU.uHorizon.value.copy(hor);
+  skyU.uSunColor.value.copy(sunCol);
+  scene.fog.color.copy(hor).lerp(new THREE.Color(0x23294d),(1-dayF)*0.5);
+  scene.fog.near=45;scene.fog.far=660;
+  oceanU.uTime.value=time;
+  oceanU.uSunDir.value.copy(sunDir);
+  oceanU.uSunColor.value.copy(sunCol);
+  oceanU.uSkyLow.value.copy(hor);
+  oceanU.uFog.value.copy(scene.fog.color);
+  grassU.uTime.value=time;
+  window.__bulbMat.emissiveIntensity=0.3+lampF*2.6;
+
+  /* 最近路燈點光源 */
+  const near=[];
+  for(let i=0;i<lampBulbs.length;i++){
+    const d2=lampBulbs[i].distanceToSquared(rigPos);
+    if(d2<55*55)near.push([d2,i]);
+  }
+  near.sort((a,b)=>a[0]-b[0]);
+  for(let i=0;i<4;i++){
+    const L=lampPool[i];
+    if(near[i]&&lampF>0.02){
+      L.position.copy(lampBulbs[near[i][1]]);
+      L.intensity=lampF*22;
+    }else L.intensity=0;
+  }
+
+  /* ---- 攝影機 ---- */
+  camAutoT+=dt;
+  if(camAutoT>17){camSel=1-camSel;camAutoT=0;}
+  camW+=(camSel-camW)*Math.min(1,dt*1.5);
+  const cw=camW*camW*(3-2*camW);
+  const speedF=(speed-4)/22;
+  /* 後方鏡頭 */
+  const rearPos=rigPos.clone()
+    .addScaledVector(rigFwd,-8.4)
+    .add(V3(0,3.7,0))
+    .addScaledVector(rigS,lat*0.7-lean*4.5);
+  const rearLook=rigPos.clone().addScaledVector(rigFwd,6).add(V3(0,1.7,0));
+  /* 側面跟拍 */
+  const sidePos=rigPos.clone()
+    .addScaledVector(rigS,9.2)
+    .add(V3(0,2.3,0))
+    .addScaledVector(rigFwd,-1.6);
+  const sideLook=rigPos.clone().addScaledVector(rigFwd,1.6).add(V3(0,1.15,0));
+  const cp=rearPos.lerp(sidePos,cw);
+  const cl=rearLook.lerp(sideLook,cw);
+  /* 高速震動 */
+  const shake=speedF*speedF*0.06;
+  cp.x+=Math.sin(time*47)*shake;
+  cp.y+=Math.sin(time*53+2)*shake*0.7;
+  cp.z+=Math.sin(time*44+4)*shake;
+  camera.position.copy(cp);
+  camera.lookAt(cl);
+  camera.rotateZ(lean*0.28*(1-cw*0.5)+Math.sin(time*41)*shake*0.25);
+  camera.fov=58+speedF*13;
+  camera.updateProjectionMatrix();
+
+  /* ---- HUD ---- */
+  fpsAcc+=dt;fpsN++;fpsT+=dt;
+  if(fpsT>0.4){hFps.textContent=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;fpsT=0;}
+  hSpeed.textContent=(speed*3.6).toFixed(1);
+  hDist.textContent=(distance/1000).toFixed(2);
+  hCam.textContent=camW>0.5?'側面跟拍':'後方跟拍';
+
+  renderer.render(scene,camera);
+}
+frame();
+</script>
+</body>
+</html>
